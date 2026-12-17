@@ -1,0 +1,132 @@
+---
+title: "ファイルを拡張子や更新日でフォルダ分けする"
+description: "プロジェクトフォルダ内のファイルをGet-ChildItemとMove-Itemで整理する方法。-WhatIfでの事前確認、同名ファイルの衝突回避、移動ログの残し方も。"
+---
+
+「対象ファイルが1つのフォルダに溜まってきた」「案件ごとにフォルダへ振り分けたい」という整理作業は、PowerShellの得意分野です。ただし、ファイルを**移動する**処理は、間違えると元に戻すのが大変です。Copilotに作らせる場合も、まず「何がどこへ行くか」を確認できる形にしておくのが安全です。
+
+基本は `Get-ChildItem` で集め、`Move-Item` で動かす、の2段階です。5.1でも7でも同じ書き方で動きます。
+
+## まず対象を一覧で確認する
+
+いきなり移動せず、対象ファイルの一覧を先に出します。
+
+```powershell
+$source = Join-Path $PSScriptRoot "input"
+$files = Get-ChildItem $source -File
+$files | Select-Object Name, Extension, LastWriteTime, Length
+```
+
+- `-File` を付けるとファイルだけが対象になります。付けないとフォルダも混ざります
+- サブフォルダの中も含めたいときは `-Recurse` を付けます。ただし対象が一気に増えるので、最初は付けずに確認してください
+- 一覧を先に変数 `$files` に入れておくのが大事です。移動しながら列挙すると、移動先のフォルダが再び対象になってしまうことがあります
+
+## 拡張子ごとにフォルダ分けする
+
+PDFは `pdf` フォルダ、Excelは `xlsx` フォルダ、という振り分けです。移動先フォルダがなければ作ります。
+
+```powershell
+$source = Join-Path $PSScriptRoot "input"
+$files = Get-ChildItem $source -File
+
+foreach ($file in $files) {
+    $ext = $file.Extension.TrimStart(".").ToLower()
+    if (-not $ext) { $ext = "その他" }
+
+    $destDir = Join-Path $source $ext
+    if (-not (Test-Path $destDir)) {
+        New-Item -ItemType Directory -Path $destDir | Out-Null
+    }
+
+    Move-Item $file.FullName $destDir -WhatIf
+}
+```
+
+最後の `-WhatIf` がポイントです。**実際には移動せず、「移動するはずだった内容」だけを表示**します。表示が想定どおりなら、`-WhatIf` を外して実行してください。
+
+<Warning>
+  Copilotの生成コードは、`-WhatIf` なしでいきなり `Move-Item` や、場合によっては `Remove-Item -Recurse -Force`（フォルダごと強制削除）まで書いてくることがあります。ファイル操作のコードは、実行前に必ず「移動か、コピーか、削除か」と「対象の範囲」を確認してください。
+</Warning>
+
+## 同名ファイルがあるとき
+
+移動先に同じ名前のファイルがあると、`Move-Item` はエラーで止まります（勝手に上書きはしません）。止まらずに進めたい場合は、名前の後ろに日時を付けて回避します。
+
+```powershell
+$dest = Join-Path $destDir $file.Name
+if (Test-Path $dest) {
+    $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $newName = "{0}_{1}{2}" -f $file.BaseName, $stamp, $file.Extension
+    $dest = Join-Path $destDir $newName
+}
+Move-Item $file.FullName $dest
+```
+
+`$file.BaseName` は拡張子を除いた名前、`$file.Extension` は `.pdf` のような拡張子部分です。`"{0}_{1}{2}" -f ...` は、波かっこの番号に後ろの値を順に埋め込む書き方です。
+
+## 更新日ごとにフォルダ分けする
+
+月ごとに分けたい場合は、フォルダ名を拡張子ではなく更新日から作ります。
+
+```powershell
+foreach ($file in $files) {
+    $month = $file.LastWriteTime.ToString("yyyy-MM")
+    $destDir = Join-Path $source $month
+    if (-not (Test-Path $destDir)) {
+        New-Item -ItemType Directory -Path $destDir | Out-Null
+    }
+    Move-Item $file.FullName $destDir -WhatIf
+}
+```
+
+`LastWriteTime` は最終更新日時です。作成日時で分けたいときは `CreationTime` に変えてください。コピーしたファイルは作成日時がコピーした日になるので、たいていは更新日時のほうが実態に合います。
+
+## 移動した記録を残す
+
+あとから「あのファイル、どこへ行った？」とならないよう、移動の記録をCSVに残しておくと安心です。
+
+```powershell
+$log = foreach ($file in $files) {
+    $ext = $file.Extension.TrimStart(".").ToLower()
+    if (-not $ext) { $ext = "その他" }
+    $destDir = Join-Path $source $ext
+    if (-not (Test-Path $destDir)) {
+        New-Item -ItemType Directory -Path $destDir | Out-Null
+    }
+    Move-Item $file.FullName $destDir
+
+    [PSCustomObject]@{
+        元の場所 = $file.FullName
+        移動先   = Join-Path $destDir $file.Name
+        日時     = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+    }
+}
+$log | Export-Csv (Join-Path $PSScriptRoot "整理ログ.csv") -NoTypeInformation -Encoding UTF8
+```
+
+書き出したCSVをExcelで開く場合の文字コードは、[CSVを読み込んで絞り込み、別ファイルに書き出す](/examples/csv-filter)と同じ注意が必要です（7ではBOMなしUTF-8になり、Excelで日本語が文字化けします）。
+
+## 日本語のファイル名とスクリプトの保存形式
+
+ファイル名やフォルダ名に日本語が含まれていても、上記の書き方でそのまま扱えます。注意が必要なのは**スクリプトファイル自体の保存形式**です。日本語を含む `.ps1` を5.1で実行する場合、UTF-8（BOM付き）で保存しないと文字化けしてエラーになることがあります。メモ帳なら「名前を付けて保存」の文字コードで **UTF-8（BOM付き）** を選んでください。
+
+## Copilotに改修を頼むとき
+
+ファイル整理は、安全策を明記しないとCopilotが省略しやすい題材です。頼むときは次を明記してください。
+
+```text
+Windows PowerShell 5.1で、プロジェクトフォルダ内のinputフォルダのファイルを
+拡張子ごとにサブフォルダへ移動するスクリプトを改修してください。
+削除は絶対にしないでください。移動のみです。
+まず -WhatIf で確認できる形にして、同名ファイルがある場合は
+日時を付けてリネームしてください。
+移動の記録をCSVログに残してください。管理者権限は不要です。
+
+（いまのコード）
+
+やりたい改修:
+- PDFとExcelだけを対象にする
+- 30日より古いファイルだけを移動する
+```
+
+特に「削除はしない」「-WhatIfで確認できる形」を言わないと、いきなり実行される形で返ってきます。対象を絞る条件（拡張子、更新日、サイズ）は、改修のたびに一覧表示で先に確認する癖を付けてください。

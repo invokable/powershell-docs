@@ -1,0 +1,66 @@
+---
+title: "5.1の基本"
+description: "Windows標準搭載のWindows PowerShell 5.1の起動方法、実行ポリシー、文字コードの注意点。"
+---
+
+Windows PowerShell 5.1は、Windows 10/11に標準搭載されているPowerShellです。何も入れなくても使えるため、会社のPCではいまもこれが前提になることが多いです。
+
+## 起動方法
+
+- スタートメニューで「PowerShell」と検索して起動
+- エクスプローラーのアドレスバーに `powershell` と入力してEnter（そのフォルダで起動します）
+- スクリプトを編集しながら実行したい場合は、付属のエディタ「Windows PowerShell ISE」も使えます
+
+バージョンは次で確認できます。
+
+```powershell
+$PSVersionTable.PSVersion
+```
+
+`5.1.xxxxx` と表示されれば5.1です。
+
+## 実行ポリシー
+
+スクリプトファイル（`.ps1`）は、既定の状態では実行できません。「スクリプトの実行が無効になっているため」というエラーが出たら、コードではなくこの制限です。
+
+現在の設定は次で確認できます。
+
+```powershell
+Get-ExecutionPolicy -List
+```
+
+対処は、影響範囲の小さい順に次のとおりです。
+
+<Steps>
+  <Step title="その場だけ許可する（推奨）">
+    実行時に一時的に許可する方法です。設定は変わりません。
+
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File .\script.ps1
+    ```
+  </Step>
+  <Step title="自分のユーザーだけ許可する">
+    自分のユーザー範囲だけ、署名なしのローカルスクリプトを実行できるようにします。管理者権限は不要です。
+
+    ```powershell
+    Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  会社PCではグループポリシーで実行ポリシーが固定されていて、どちらも効かない場合があります。その場合は無理に回避せず、情シス部門のルールを確認してください。`Unrestricted` のような全体の緩和はしないでください。
+</Warning>
+
+## 文字コードの注意
+
+5.1で一番事故が多いのが文字コードです。
+
+- 日本語を含む `.ps1` は**BOM付きUTF-8**で保存してください。BOMなしUTF-8はShift_JISとして読まれ、文字化けや構文エラーになります。
+- ファイル出力の既定はUTF-16LEです。`Out-File` や `>` で書いたファイルをメモ帳以外で開くと文字化けすることがあります。`-Encoding` を明示してください。
+
+詳しくは[5.1でも7でも動く書き方](/compat)を参照してください。
+
+## 次に読むもの
+
+自力で書くための最低限は[5.1で書くための最低限](/5.1/basics)にまとめています。7への移行を考えている場合は[5.1から7への移行](/migration)も参照してください。

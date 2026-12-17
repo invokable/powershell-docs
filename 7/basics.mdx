@@ -1,0 +1,81 @@
+---
+title: "7で書くときの違い"
+description: "PowerShell 7で使える新しい構文と、5.1から書き換えるときの注意点。基本文法は5.1と共通です。"
+---
+
+PowerShell 7の基本文法は5.1と共通です。変数、パイプライン、比較演算子、条件分岐、繰り返し、関数は[5.1で書くための最低限](/5.1/basics)の内容がそのまま使えます。このページでは、7で追加された書き方と、5.1から持ってきたコードで注意する点をまとめます。
+
+<Warning>
+  ここにある新しい構文は、5.1では構文エラーになります。5.1でも動かす必要があるスクリプトでは使わないでください。判断基準は[5.1でも7でも動く書き方](/compat)を参照してください。
+</Warning>
+
+## 三項演算子
+
+条件で値を切り替える書き方が短くなります。
+
+```powershell
+# 7
+$label = $count -gt 0 ? "対象あり" : "対象なし"
+
+# 5.1でも動く書き方
+$label = if ($count -gt 0) { "対象あり" } else { "対象なし" }
+```
+
+## null合体演算子
+
+値が `$null` のときの既定値を短く書けます。
+
+```powershell
+# 7
+$name = $inputName ?? "未設定"
+
+# 5.1でも動く書き方
+$name = if ($null -ne $inputName) { $inputName } else { "未設定" }
+```
+
+`??=` で「nullのときだけ代入」もできます。
+
+## パイプライン演算子
+
+コマンドの成否で次を実行するかどうかを書けます。
+
+```powershell
+# 7
+Copy-Item $src $dst && Write-Host "コピー完了"
+
+# 5.1でも動く書き方
+Copy-Item $src $dst
+if ($?) { Write-Host "コピー完了" }
+```
+
+`||` は失敗したときだけ次を実行します。
+
+## 並列処理
+
+`ForEach-Object -Parallel` で、重い処理を並列に実行できます。大量のファイルのコピーや、複数台への接続などで効きます。
+
+```powershell
+$files | ForEach-Object -Parallel {
+    Copy-Item $_.FullName $using:destFolder
+} -ThrottleLimit 5
+```
+
+並列ブロックの中では、外の変数は `$using:` を付けないと参照できません。ここはCopilotがよく間違えるポイントです。
+
+## 文字コード
+
+7の既定はUTF-8（BOMなし）です。5.1で必要だったBOM付き保存は、7だけが対象なら不要です。ただし5.1と共用するスクリプトは、BOM付きUTF-8のままにしてください。7でも問題なく読めます。
+
+ファイル出力でBOM付きにしたい場合は、7では `-Encoding utf8BOM` が使えます。
+
+```powershell
+$data | Out-File $path -Encoding utf8BOM
+```
+
+この `utf8BOM` は5.1にはありません。両対応にしたい場合は[互換ページの書き方](/compat)を使ってください。
+
+## 5.1のコードを持ってきたとき
+
+- `Get-WmiObject` は `Get-CimInstance` に置き換えます。プロパティ名はほぼ同じです。
+- `Get-Content -Encoding Byte` は `[System.IO.File]::ReadAllBytes()` に置き換えます。
+- 出力ファイルの文字コードが変わっていることがあります。受け取る側（Excelなど）で文字化けしないか確認してください。

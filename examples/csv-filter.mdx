@@ -1,0 +1,133 @@
+---
+title: "CSVを読み込んで絞り込み、別ファイルに書き出す"
+description: "Import-CsvでCSVを読み、条件で絞って列を選び、Excelで文字化けしない形で書き出す方法。5.1と7の文字コードの違いも。"
+---
+
+CSVの加工は、PowerShellの出番がもっとも多い処理のひとつです。「特定の部署だけ抜き出す」「金額の合計を出す」「必要な列だけ残す」といった作業は、Excelで手作業するより速く、毎月同じ手順を繰り返せます。
+
+基本は `Import-Csv` で読み、`Where-Object` で絞り、`Export-Csv` で書く、の3段階です。5.1でも7でも同じ書き方で動きます。ただし**文字コードだけは両バージョンで挙動が違う**ので、そこを先に押さえます。
+
+## まず文字コードを確認する
+
+会社で受け取るCSVは、大きく2種類あります。
+
+- **UTF-8**：最近のシステムやクラウドサービスからの出力に多い
+- **Shift_JIS**：古い社内システムや、Excelで「CSV（カンマ区切り）」として保存したファイル
+
+メモ帳で開いて文字化けしなければ、そのまま読めることが多いです。文字化けする場合は、読み込み時に文字コードを指定します。
+
+```powershell
+# UTF-8のCSV（5.1でも7でも同じ）
+$rows = Import-Csv .\data.csv -Encoding UTF8
+
+# Shift_JISのCSV（日本語Windowsの場合）
+# 5.1: Default が日本語Windowsの既定（Shift_JIS相当）
+$rows = Import-Csv .\data.csv -Encoding Default
+# 7: コードページ番号で指定する
+$rows = Import-Csv .\data.csv -Encoding 932
+```
+
+5.1の `-Encoding` は決まった名前しか受け付けず、`Shift_JIS` とは書けません。日本語Windowsでは `Default` がShift_JIS相当になります。7では `932` のようなコードページ番号が使えます。両バージョンで動かすスクリプトでは、`$PSVersionTable.PSVersion.Major` で分岐させるか、入力CSVをUTF-8に統一するのが無難です。
+
+<Warning>
+  Copilotは `-Encoding Shift_JIS` や `-Encoding UTF8BOM` のような、片方のバージョンでしか通らない指定を平気で書いてきます。エラーになったら、まず自分のPowerShellのバージョンと、この指定が合っているかを確認してください。
+</Warning>
+
+## 条件で絞り込んで書き出す
+
+次の例は、社員一覧CSVから営業部の行だけを抜き出し、必要な列だけを残して書き出します。
+
+```powershell
+$rows = Import-Csv .\employees.csv -Encoding UTF8
+
+$result = $rows |
+    Where-Object { $_.部署 -eq "営業部" } |
+    Select-Object 社員番号, 氏名, 部署, メールアドレス
+
+$result | Export-Csv .\sales.csv -NoTypeInformation -Encoding UTF8
+```
+
+- `$_` は「いま処理している1行」です。`$_.部署` でその行の部署列の値が取れます
+- 列名はCSVの1行目（ヘッダー）と**完全一致**が必要です。余分な空白が入っていると一致しません
+- `-NoTypeInformation` は、先頭に余分な型情報の行を付けないための指定です。付け忘れるとExcelで1行目がおかしくなります
+
+書き出したCSVをExcelで開く場合、文字コードに注意してください。`Export-Csv -Encoding UTF8` は、**5.1ではBOM付き、7ではBOMなし**になります。BOMなしUTF-8をExcelで開くと日本語が文字化けします。7でExcel向けに書くなら `-Encoding utf8BOM` を指定してください。両バージョンで同じ結果にする方法は[5.1でも7でも動く書き方](/compat)を参照してください。
+
+## 数値として扱うときの注意
+
+`Import-Csv` で読んだ値は、**すべて文字列**です。金額の合計や大小比較をするときは、数値に変換する必要があります。
+
+```powershell
+$rows = Import-Csv .\sales.csv -Encoding UTF8
+
+# 金額が10000以上の行（文字列のまま比較すると "9000" が "10000" より大きい扱いになる）
+$big = $rows | Where-Object { [int]$_.金額 -ge 10000 }
+
+# 合計
+$total = ($rows | Measure-Object -Property 金額 -Sum).Sum
+Write-Host "合計: $total"
+```
+
+`Measure-Object -Sum` は文字列の列でも数値として集計してくれます。一方、`Where-Object` の `-ge` や `-lt` は、左辺が文字列だと文字列比較になるため、`[int]` や `[double]` で変換してから比較してください。Copilotの生成コードで結果が微妙にずれる場合、この変換漏れが原因のことがよくあります。
+
+日付も同じく文字列です。期間で絞る場合は `[datetime]` に変換します。
+
+```powershell
+$from = [datetime]"2026-12-01"
+$recent = $rows | Where-Object { [datetime]$_.日付 -ge $from }
+```
+
+CSV側の日付が `2026/12/1` のような形式でも、たいてい変換できます。`01/12/2026` のような曖昧な形式は月と日を取り違えることがあるので、元データの形式を確認してください。
+
+## 集計する
+
+部署ごとの人数や金額合計は `Group-Object` で出せます。
+
+```powershell
+$rows | Group-Object 部署 | ForEach-Object {
+    [PSCustomObject]@{
+        部署 = $_.Name
+        人数 = $_.Count
+        合計 = ($_.Group | Measure-Object -Property 金額 -Sum).Sum
+    }
+} | Export-Csv .\summary.csv -NoTypeInformation -Encoding UTF8
+```
+
+`Group-Object` の結果では、`Name` がグループ名、`Count` が件数、`Group` がそのグループの行一覧です。
+
+## 結果が0件のとき
+
+絞り込み結果が0件だと、`Export-Csv` はファイルを作らないか、空のファイルになります。「0件でもヘッダーだけのCSVが欲しい」場合は、先に件数を確認してください。
+
+```powershell
+if ($result.Count -eq 0) {
+    Write-Host "対象が0件でした"
+    return
+}
+```
+
+なお、結果が1件だけのとき `$result` は配列ではなく単体のオブジェクトになることがあります。`.Count` を確実に使うには `@(...)` で囲んで配列にしてください。
+
+```powershell
+$result = @($rows | Where-Object { $_.部署 -eq "営業部" })
+```
+
+## Copilotに改修を頼むとき
+
+CSV処理は、文字コードと型変換でCopilotが外しやすい題材です。頼むときは次を明記してください。
+
+```text
+Windows PowerShell 5.1で、UTF-8のCSVをImport-Csvで読み、
+条件で絞ってExport-Csvで書き出すスクリプトを改修してください。
+出力はExcelで開くので、日本語が文字化けしない文字コードにしてください。
+金額列は文字列として読まれる前提で、数値変換してから比較してください。
+管理者権限は不要です。
+
+（いまのコード）
+
+やりたい改修:
+- 部署が営業部で、金額が10000以上の行だけを残す
+- 部署ごとの合計も別ファイルに出す
+```
+
+特に「Excelで開く」「数値変換してから比較」を言わないと、BOMなしで書かれて文字化けしたり、文字列比較のまま金額判定されたりします。

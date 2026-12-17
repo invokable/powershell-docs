@@ -1,0 +1,97 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "colors": {
+    "dark": "#1B4F82",
+    "light": "#5391FE",
+    "primary": "#2671BE"
+  },
+  "contextual": {
+    "options": [
+      "copy",
+      "view",
+      "chatgpt",
+      "claude",
+      "perplexity",
+      "mcp",
+      "cursor",
+      "vscode"
+    ]
+  },
+  "description": "会社のWindows PCでPowerShellを書く人のための実践ドキュメント。Microsoft Copilotに作らせたスクリプトを、自分で読んで直せるようになるための情報。",
+  "favicon": "/favicon.svg",
+  "logo": {
+    "dark": "/logo/dark.svg",
+    "light": "/logo/light.svg"
+  },
+  "name": "PowerShellドキュメント",
+  "navigation": {
+    "languages": [
+      {
+        "language": "jp",
+        "tabs": [
+          {
+            "groups": [
+              {
+                "group": "はじめに",
+                "pages": [
+                  "index"
+                ]
+              },
+              {
+                "group": "Copilot前提",
+                "pages": [
+                  "copilot/ask",
+                  "copilot/review",
+                  "copilot/fix-errors"
+                ]
+              },
+              {
+                "group": "実例",
+                "pages": [
+                  "examples/outlook-selected-mail",
+                  "examples/csv-filter",
+                  "examples/file-organize",
+                  "examples/excel-sheet"
+                ]
+              },
+              {
+                "group": "互換と移行",
+                "pages": [
+                  "compat",
+                  "migration"
+                ]
+              }
+            ],
+            "tab": "Copilotで作る"
+          },
+          {
+            "groups": [
+              {
+                "group": "Windows PowerShell 5.1",
+                "pages": [
+                  "5.1/index",
+                  "5.1/basics"
+                ]
+              }
+            ],
+            "tab": "5.1"
+          },
+          {
+            "groups": [
+              {
+                "group": "PowerShell 7",
+                "pages": [
+                  "7/index",
+                  "7/basics"
+                ]
+              }
+            ],
+            "tab": "7"
+          }
+        ]
+      }
+    ]
+  },
+  "theme": "sequoia",
+  "version": 2
+}

@@ -1,0 +1,136 @@
+---
+title: "Outlookで選択中のメールを読む"
+description: "PowerShellからOutlookを操作して、選択中のメールの件名・差出人・本文・添付ファイルを取り出す方法。Copilotに改修を頼むときの前提も。"
+---
+
+Outlookで選択しているメールをPowerShellから読めると、「件名と本文をファイルに保存」「添付ファイルだけ一括保存」「選択した複数メールの件名を一覧化」のような処理が作れます。業務効率化で出番の多い題材です。
+
+仕組みはCOMという、Windowsのアプリ同士が連携するための古くからある方法です。5.1でも7でも同じ書き方で動きます。
+
+<Warning>
+  この方法が使えるのは **従来のOutlook（クラシックOutlook）** だけです。「新しいOutlook」はCOMに対応していないため、選択中のメールを読むことはできません。会社PCでどちらを使っているか、まず確認してください。
+
+  なお、2027年3月に予定されていた新しいOutlookへの自動移行は撤回され、移行の判断は各組織の管理者に委ねられました。従来のOutlookは少なくとも2029年までサポートされる予定なので、当面はCOM前提で作って問題ありません。ただし会社が移行を決めた場合は使えなくなるため、自社の方針も確認してください。
+</Warning>
+
+## 最小のコード
+
+Outlookを起動してメールを1件選択した状態で、次を実行します。
+
+```powershell
+$outlook = New-Object -ComObject Outlook.Application
+$selection = $outlook.ActiveExplorer().Selection
+
+if ($selection.Count -eq 0) {
+    Write-Host "メールが選択されていません"
+    return
+}
+
+$mail = $selection.Item(1)
+Write-Host "件名: $($mail.Subject)"
+Write-Host "差出人: $($mail.SenderName)"
+Write-Host "受信日時: $($mail.ReceivedTime)"
+Write-Host "本文:"
+Write-Host $mail.Body
+```
+
+各行の意味は次のとおりです。
+
+- `New-Object -ComObject Outlook.Application`：起動中のOutlookに接続します（起動していなければ起動します）
+- `ActiveExplorer()`：いま表示されているOutlookのウィンドウ
+- `Selection`：そのウィンドウで選択中のアイテム一覧。複数選択にも対応します
+- `Item(1)`：選択中の1件目。COMの世界では番号が**1から**始まります。PowerShellの配列（0から）とは違うので注意してください
+- `Subject`、`SenderName`、`ReceivedTime`、`Body`：メールのプロパティです
+
+よく使うプロパティは他に `To`（宛先）、`CC`、`HTMLBody`（HTML形式の本文）、`Attachments`（添付ファイル一覧）、`UnRead`（未読かどうか）があります。
+
+## 複数選択を一覧にする
+
+Ctrlキーを押しながら複数選択したメールを、まとめて処理できます。選択中のものには会議の招待などメール以外も混ざることがあるので、`MessageClass` でメールだけに絞ります。
+
+```powershell
+$outlook = New-Object -ComObject Outlook.Application
+$selection = $outlook.ActiveExplorer().Selection
+
+$list = foreach ($item in $selection) {
+    if ($item.MessageClass -like "IPM.Note*") {
+        [PSCustomObject]@{
+            件名     = $item.Subject
+            差出人   = $item.SenderName
+            受信日時 = $item.ReceivedTime
+        }
+    }
+}
+
+$list | Export-Csv .\mails.csv -NoTypeInformation -Encoding UTF8
+```
+
+`Export-Csv -Encoding UTF8` は、5.1ではBOM付き、7ではBOMなしになります。Excelで開くならBOM付きが安全です。両バージョンで同じ結果にする方法は[5.1でも7でも動く書き方](/compat)を参照してください。
+
+## 添付ファイルを保存する
+
+選択中のメールの添付ファイルを、フォルダに保存する例です。
+
+```powershell
+$outlook = New-Object -ComObject Outlook.Application
+$mail = $outlook.ActiveExplorer().Selection.Item(1)
+$saveFolder = Join-Path $PSScriptRoot "添付"
+
+if (-not (Test-Path $saveFolder)) {
+    New-Item -ItemType Directory -Path $saveFolder | Out-Null
+}
+
+foreach ($attachment in $mail.Attachments) {
+    $path = Join-Path $saveFolder $attachment.FileName
+    $attachment.SaveAsFile($path)
+    Write-Host "保存しました: $path"
+}
+```
+
+同名ファイルがあると上書きされます。上書きを避けたい場合は、保存前に `Test-Path $path` で確認して連番を付ける処理を足してください。[生成コードの読み方](/copilot/review)で触れた「パスの組み立て方を見る」の典型例です。
+
+## 差出人のメールアドレスが変なとき
+
+社内メールでは、`SenderEmailAddress` が `/o=ExchangeLabs/...` のような読めない文字列になることがあります。これはExchange内部のアドレスです。SMTPアドレス（通常のメールアドレス形式）が必要な場合は、次を使います。
+
+```powershell
+$sender = $mail.Sender
+if ($sender -and $sender.AddressEntryUserType -eq 0) {
+    # Exchangeユーザー
+    $address = $sender.GetExchangeUser().PrimarySmtpAddress
+} else {
+    $address = $mail.SenderEmailAddress
+}
+```
+
+`AddressEntryUserType` の `0` はExchangeユーザーを表します。社外からのメールでは `SenderEmailAddress` がそのまま使えます。
+
+## 開いているメールを読む場合
+
+一覧で選択しているメールではなく、ダブルクリックで開いているウィンドウのメールを読みたい場合は、`ActiveInspector()` を使います。
+
+```powershell
+$inspector = $outlook.ActiveInspector()
+if ($inspector) {
+    $mail = $inspector.CurrentItem
+    Write-Host $mail.Subject
+}
+```
+
+## Copilotに改修を頼むとき
+
+この題材は、Copilotが前提を取り違えやすいところがあります。頼むときは次を明記してください。
+
+```text
+Windows PowerShell 5.1で、従来のOutlook（クラシックOutlook）で選択中の
+メールをCOM経由で読むスクリプトを改修してください。
+新しいOutlookは対象外です。管理者権限は不要です。
+
+（いまのコード）
+
+やりたい改修:
+- 本文からURLだけを抜き出して、1行1件でテキストファイルに保存する
+- 日本語が文字化けしないこと
+```
+
+特に「従来のOutlook」「COM経由」を言わないと、Microsoft Graph APIなど、会社PCでは使えない方法を提案してくることがあります。

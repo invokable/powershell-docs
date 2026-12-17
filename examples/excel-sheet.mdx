@@ -1,0 +1,144 @@
+---
+title: "Excelファイルのシートを読み書きする"
+description: "COMでExcelブックを開き、シートの値をまとめて読んで別ファイルに書き出す方法。終了処理、Value2、日付のシリアル値、ImportExcelモジュールとの違いも。"
+---
+
+「Excelのシートから条件に合う行を抜き出したい」「一覧表の特定の列をまとめて更新したい」という作業は、PowerShellからExcelを操作して自動化できます。ただしCSVと違い、Excelファイル（`.xlsx`）はテキストではないので、`Import-Csv` のような読み方はできません。
+
+会社PCで確実に使えるのは、インストール済みのExcel自体を裏側で操作する **COM** という仕組みです。5.1でも7（Windows版）でも同じ書き方で動きます。代わりに、Excelが入っていないPCでは動きません。
+
+<Warning>
+  Copilotは `Import-Excel` や `Export-Excel` というコマンドを使ったコードをよく書いてきます。これは **ImportExcelモジュール** という追加部品のコマンドで、標準では入っていません。会社PCではモジュールの追加が制限されていることも多いので、「コマンドが見つからない」エラーになったら、まずこれを疑ってください。このページでは、追加部品なしで動くCOM方式を使います。
+</Warning>
+
+## まずシートの値をまとめて読む
+
+Excelを起動し、ブックを開き、シートの使用範囲を一度に読み取ります。
+
+```powershell
+$path = Join-Path $PSScriptRoot "案件一覧.xlsx"
+
+$excel = New-Object -ComObject Excel.Application
+try {
+    $excel.Visible = $false
+    $excel.DisplayAlerts = $false
+
+    # 第3引数 $true は読み取り専用で開く指定
+    $book = $excel.Workbooks.Open($path, $false, $true)
+    $sheet = $book.Worksheets.Item("一覧")
+
+    $values = $sheet.UsedRange.Value2
+    $rowCount = $values.GetLength(0)
+    $colCount = $values.GetLength(1)
+    Write-Host "$rowCount 行 x $colCount 列"
+
+    # 1行目は見出しとして、2行目から表示する
+    for ($r = 2; $r -le $rowCount; $r++) {
+        Write-Host $values[$r, 1], $values[$r, 2], $values[$r, 3]
+    }
+}
+finally {
+    if ($book) { $book.Close($false) }
+    $excel.Quit()
+    [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel)
+}
+```
+
+ポイントは3つです。
+
+- `$sheet.UsedRange.Value2` で、値が入っている範囲全体を**二次元配列**として一度に取れます。セルを1つずつ読むより圧倒的に速いです
+- 配列の添字は **1から** 始まります。PowerShellの通常の配列（0から）と違うので注意してください。`$values[2, 1]` が2行目・1列目です
+- `finally` の終了処理は必須です。ここを省くと、画面に見えないExcelが裏側に残り続け、ファイルがロックされて開けなくなります。エラーで止まった場合でも必ず通る `finally` に書くのが安全です
+- 使用範囲が1セルだけのシートでは、`Value2` は配列ではなく単体の値を返します。表形式のシートを前提にするか、必要なら場合分けしてください
+
+## 読んだ値を加工する
+
+`Value2` で取れる値は、見た目の表示とは違う形になっていることがあります。
+
+- **日付**は「シリアル値」という数値（例: `46023`）で返ります。日付に戻すには `[datetime]::FromOADate($values[$r, 4])` と変換します
+- **数値**は数値のまま返るので、CSVのような文字列変換は不要です
+- 空のセルは `$null` になります。比較する前に `$null` かどうかを確認してください
+- 数式のセルは、数式ではなく**計算結果**が返ります
+
+見出し行を使って、行をオブジェクトに変換しておくと後が楽です。
+
+```powershell
+$rows = for ($r = 2; $r -le $rowCount; $r++) {
+    [PSCustomObject]@{
+        案件番号 = $values[$r, 1]
+        案件名   = $values[$r, 2]
+        担当     = $values[$r, 3]
+        締切     = if ($values[$r, 4]) { [datetime]::FromOADate($values[$r, 4]) }
+    }
+}
+
+$rows | Where-Object { $_.担当 -eq "田中" } |
+    Export-Csv .\tanaka.csv -NoTypeInformation -Encoding UTF8
+```
+
+列の位置（何列目か）はシートの構成で決まります。列が増減する表では、見出し行（`$values[1, $c]`）から列番号を探す書き方にすると、列の追加に強くなります。
+
+## シートに書き込んで別ファイルに保存する
+
+書き込みは、元のファイルを直接上書きせず、**別名で保存**するのが安全です。失敗しても元に戻せます。
+
+```powershell
+$path = Join-Path $PSScriptRoot "案件一覧.xlsx"
+$outPath = Join-Path $PSScriptRoot "案件一覧_更新済み.xlsx"
+
+$excel = New-Object -ComObject Excel.Application
+try {
+    $excel.Visible = $false
+    $excel.DisplayAlerts = $false
+
+    $book = $excel.Workbooks.Open($path)
+    $sheet = $book.Worksheets.Item("一覧")
+
+    $sheet.Range("E2").Value2 = "済"
+    $sheet.Cells.Item(3, 5).Value2 = "済"
+
+    $book.SaveAs($outPath)
+}
+finally {
+    if ($book) { $book.Close($false) }
+    $excel.Quit()
+    [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel)
+}
+```
+
+- セルの指定は `Range("E2")` のようなアドレス形式か、`Cells.Item(行, 列)` の番号形式のどちらでも書けます。ループで回すなら番号形式が便利です
+- `$book.Close($false)` の `$false` は「変更を保存せずに閉じる」指定です。`SaveAs` で保存済みなので、閉じるときに改めて保存はしません
+- たくさんのセルを書くときは、二次元配列を作って `$sheet.Range("A2:C100").Value2 = $array` のようにまとめて代入すると速くなります
+
+<Warning>
+  Copilotの生成コードは、終了処理（`Quit` と `ReleaseComObject`）を省略したり、元のファイルを直接 `Save` で上書きしたりすることがあります。実行前に「元のファイルは残るか」「Excelが裏に残らないか」を確認してください。タスクマネージャーに `EXCEL.EXE` が残っていたら、終了処理が漏れています。
+</Warning>
+
+## よくあるつまずき
+
+- **ファイルが開けない／読み取り専用になる**：誰かがそのファイルを開いているか、前回のスクリプトがExcelを残しています。まずタスクマネージャーで余分な `EXCEL.EXE` がないか確認してください
+- **マクロ付きブック（`.xlsm`）**：開くときにマクロが実行されることがあります。信頼できないファイルは開かないでください
+- **パスワード付きブック**：`Workbooks.Open` の引数で渡せますが、パスワードをスクリプトに直接書くのは避けてください
+- **シート名の不一致**：`Worksheets.Item("一覧")` は名前が完全一致しないとエラーになります。シート名が変わる可能性があるなら `Item(1)` の番号指定も検討してください
+- **日本語を含むスクリプトの保存形式**：シート名や見出しに日本語を使う場合、`.ps1` はUTF-8（BOM付き）で保存してください。5.1で文字化けします
+
+## Copilotに改修を頼むとき
+
+Excel連携は、前提を明記しないとImportExcelモジュール前提のコードが返ってきやすい題材です。頼むときは次を明記してください。
+
+```text
+Windows PowerShell 5.1で、COM（New-Object -ComObject Excel.Application）を使って
+Excelブックのシートを読み書きするスクリプトを改修してください。
+ImportExcelモジュールは使えません。追加モジュールのインストールもできません。
+元のファイルは上書きせず、別名で保存してください。
+エラー時も含め、finallyでブックを閉じてExcelを終了し、
+ReleaseComObjectまで行ってください。管理者権限は不要です。
+
+（いまのコード）
+
+やりたい改修:
+- 締切が今週中の行だけをCSVに書き出す
+- 担当列が空の行に「未定」と入れる
+```
+
+特に「ImportExcelモジュールは使えない」「元のファイルは上書きしない」「finallyで終了処理」を言わないと、会社PCで動かないコードや、元ファイルを壊すコードが返ってきます。

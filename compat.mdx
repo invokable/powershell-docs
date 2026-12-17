@@ -1,0 +1,78 @@
+---
+title: "5.1でも7でも動く書き方"
+description: "Windows PowerShell 5.1とPowerShell 7の両方でそのまま動くスクリプトにするための約束事。文字コードと避ける構文が中心です。"
+---
+
+会社のPCは5.1、自分のPCや一部の環境は7、という混在は当分続きます。どちらの環境でもそのまま動く書き方をしておくと、配布や移行のときに楽です。守ることは大きく3つです。
+
+## 1. スクリプトはBOM付きUTF-8で保存する
+
+日本語を含む `.ps1` は、**BOM付きUTF-8**で保存してください。これが両対応の最重要ポイントです。
+
+- 5.1は、BOMがないファイルをShift_JIS（日本語環境の既定）として読みます。BOMなしUTF-8の日本語は文字化けし、構文エラーになることもあります。
+- 7は、BOMがあってもなくてもUTF-8として読みます。BOM付きでも問題ありません。
+
+VS Codeでは、右下の文字コード表示をクリックして「エンコード付きで保存」→「UTF-8 with BOM」を選びます。メモ帳でも「UTF-8（BOM付き）」を選べます。
+
+<Warning>
+  Copilotが生成したコードをファイルに保存するときも同じです。保存形式を指定しないと、エディタの既定（BOMなしUTF-8のことが多い）で保存され、5.1で文字化けします。
+</Warning>
+
+### ファイル出力の文字コードも明示する
+
+スクリプト自体の保存形式とは別に、スクリプトが**出力するファイル**の文字コードも、既定がバージョンで違います。
+
+| 書き方 | 5.1 | 7 |
+| --- | --- | --- |
+| `Set-Content -Encoding UTF8` | BOM付きUTF-8 | BOMなしUTF-8 |
+| `Out-File`（指定なし） | UTF-16LE | BOMなしUTF-8 |
+| `>` リダイレクト | UTF-16LE | BOMなしUTF-8 |
+
+同じ結果にしたい場合は、`-Encoding` を必ず明示したうえで、BOMの有無が問題になる相手（Excelで開くCSVなど）では次のように書き分けます。
+
+```powershell
+# Excelで開くCSVはBOM付きUTF-8が安全。両バージョンで同じ結果にする
+$csv = $data | ConvertTo-Csv -NoTypeInformation
+[System.IO.File]::WriteAllLines($path, $csv, [System.Text.UTF8Encoding]::new($true))
+```
+
+## 2. 7専用の構文を使わない
+
+次の構文は7で追加されたもので、5.1では構文エラーになります。Copilotがよく使ってくるので、生成コードに混ざっていないか確認してください。
+
+| 7の構文 | 両対応の書き方 |
+| --- | --- |
+| 三項演算子 `$a ? $b : $c` | `if ($a) { $b } else { $c }` |
+| null合体 `$a ?? $b` | `if ($null -ne $a) { $a } else { $b }` |
+| null条件 `$a?.Name` | `if ($null -ne $a) { $a.Name }` |
+| パイプライン演算子 `cmd1 && cmd2` | `cmd1; if ($?) { cmd2 }` |
+| `ForEach-Object -Parallel` | 通常の `ForEach-Object`（並列化は諦める） |
+
+コマンドレットでも、7で追加されたもの（`Join-String`、`Test-Json`、`Get-Error` など）は5.1にありません。
+
+## 3. 7で削除されたものを使わない
+
+逆に、5.1にあって7で削除されたものもあります。代表的なのは次のとおりです。
+
+| 5.1の書き方 | 両対応の書き方 |
+| --- | --- |
+| `Get-WmiObject` | `Get-CimInstance` |
+| `Get-Content -Encoding Byte` | `[System.IO.File]::ReadAllBytes()` |
+| `Out-GridView` | 使わない（7では別モジュールが必要） |
+| ワークフロー（`workflow`） | 使わない |
+
+## バージョンを判定したいとき
+
+どうしても書き分けが必要な場合は、バージョンで分岐できます。
+
+```powershell
+if ($PSVersionTable.PSVersion.Major -ge 7) {
+    # PowerShell 7向け
+} else {
+    # Windows PowerShell 5.1向け
+}
+```
+
+ただし分岐が増えると、両方の環境でテストしないと安心できません。まずは分岐なしの両対応を目指し、分岐は最後の手段にしてください。
+
+移行そのものの進め方は[5.1から7への移行](/migration)を参照してください。
