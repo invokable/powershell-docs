@@ -1,0 +1,143 @@
+---
+title: "フォルダに新しいファイルが来たら処理する"
+description: "inputフォルダを見張って、新しく置かれたファイルだけを処理する方法。まずは定期チェック方式、FileSystemWatcher方式の注意点、コピー途中のファイルを掴まない工夫も。"
+---
+
+「共有フォルダや `input` フォルダにファイルが置かれたら、自動で処理したい」という要望はよくあります。Copilotに頼むと、たいてい `FileSystemWatcher`（ファイルの変化を通知する仕組み）を使ったコードが返ってきます。
+
+ただ、最初からそれを使う必要はありません。**数秒ごとにフォルダを見に行く「定期チェック」方式**のほうが、読んで直しやすく、止め方も分かりやすいです。5.1でも7でも同じ書き方で動きます。
+
+## まず定期チェック方式で作る
+
+起動した時点で既にあるファイルは処理せず、**あとから増えたファイルだけ**を対象にする形です。
+
+```powershell
+$watchDir = Join-Path $PSScriptRoot "input"
+
+# 起動時点のファイルを「処理済み」として覚える
+$known = @{}
+Get-ChildItem $watchDir -File | ForEach-Object {
+    $known[$_.FullName] = $_.LastWriteTime
+}
+
+Write-Host "監視中: $watchDir （止めるには Ctrl+C）"
+
+while ($true) {
+    Start-Sleep -Seconds 10
+
+    foreach ($file in Get-ChildItem $watchDir -File) {
+        if ($known.ContainsKey($file.FullName)) { continue }
+        $known[$file.FullName] = $file.LastWriteTime
+
+        Write-Host "新しいファイル: $($file.Name)"
+        # ここに実際の処理を書く（例: 別フォルダへコピー、CSVを読み込む）
+    }
+}
+```
+
+ポイントは3つです。
+
+- `$known` は「見たことがあるファイル」の一覧です。名前だけでなく更新日時も入れておくと、あとで「同じ名前で上書きされたら再処理する」といった改修がしやすくなります
+- 起動時点のファイルを先に登録するので、スクリプトを再起動しても古いファイルを全部処理し直すことはありません。逆に「既にある分も処理したい」場合は、この最初の登録を消してください
+- 止めるときは **Ctrl+C** です。ウィンドウを閉じても止まります。PCがスリープしたりログアウトしたりしても止まるので、「夜中もずっと動かす」用途には向きません（その場合はタスクスケジューラで定期実行する形を検討してください）
+
+10秒ごとのチェックで十分なことがほとんどです。1秒未満の即応性が必要な場面は、業務のファイル受け渡しではまずありません。
+
+## コピー途中のファイルを掴まない
+
+大きなファイルや、ネットワーク越し・Box同期フォルダ経由のファイルは、**名前が見えた時点ではまだコピーが終わっていない**ことがあります。そのまま読みに行くと、途中で切れた内容を読んだり、「別のプロセスが使用中です」というエラーになったりします。
+
+処理の前に「開けるようになるまで待つ」確認を挟むと安定します。
+
+```powershell
+function Wait-FileReady {
+    param([string]$Path, [int]$TimeoutSeconds = 60)
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $stream = [System.IO.File]::Open($Path, "Open", "Read", "None")
+            $stream.Close()
+            return $true
+        } catch {
+            Start-Sleep -Seconds 2
+        }
+    }
+    return $false
+}
+
+# 使い方
+if (Wait-FileReady $file.FullName) {
+    # ここで処理する
+} else {
+    Write-Warning "開けませんでした: $($file.Name)"
+}
+```
+
+`[System.IO.File]::Open(...)` は、他が書き込み中だと失敗します。その失敗を `catch` で受けて、少し待って再試行する形です。無限に待たないよう、60秒で諦める上限も付けています。
+
+<Warning>
+  Copilotの生成コードは、この「コピー完了待ち」を省略しがちです。手元の小さなファイルでは動いて見えるため、テストでは気づけません。共有フォルダや同期フォルダが相手のときは、必ずこの確認が入っているか見てください。
+</Warning>
+
+## FileSystemWatcher方式を使うとき
+
+即応性が必要な場合や、対象ファイルが大量で定期チェックが重い場合は、変化を通知してもらう方式もあります。
+
+```powershell
+$watchDir = Join-Path $PSScriptRoot "input"
+
+$watcher = New-Object System.IO.FileSystemWatcher
+$watcher.Path = $watchDir
+$watcher.Filter = "*.csv"
+$watcher.IncludeSubdirectories = $false
+$watcher.EnableRaisingEvents = $true
+
+Register-ObjectEvent -InputObject $watcher -EventName Created `
+    -SourceIdentifier "InputCreated" -Action {
+        $path = $Event.SourceEventArgs.FullPath
+        Write-Host "新しいファイル: $path"
+        # ここで直接処理せず、まずは記録だけにするのが安全
+    }
+
+try {
+    Write-Host "監視中: $watchDir （止めるには Ctrl+C）"
+    while ($true) { Wait-Event -Timeout 5 | Out-Null }
+} finally {
+    Unregister-Event -SourceIdentifier "InputCreated" -ErrorAction SilentlyContinue
+    $watcher.Dispose()
+}
+```
+
+使うときの注意点です。
+
+- `Created` は「ファイルが作られた瞬間」に来ます。コピーが終わった合図ではありません。前節の完了待ちが、こちらでも必要です
+- 保存の仕方によっては、1回の保存で通知が複数回届くことがあります。「1ファイル1回だけ処理」の前提で書くと、二重処理になります
+- ネットワークドライブや同期フォルダでは、通知が遅れたり届かなかったりすることがあります。取りこぼしが困る用途では、定期チェック方式のほうが確実です
+- 終了時に `Unregister-Event` と `Dispose()` で後片付けをします。これがないと、同じPowerShellで再実行したときに古い監視が残って二重に動くことがあります
+
+迷ったら定期チェック方式から始めて、困ってからこちらへ移るのがおすすめです。
+
+## 日本語のファイル名とスクリプトの保存形式
+
+ファイル名に日本語が含まれていても、上記の書き方でそのまま扱えます。注意が必要なのは**スクリプトファイル自体の保存形式**です。日本語を含む `.ps1` を5.1で実行する場合、UTF-8（BOM付き）で保存しないと文字化けしてエラーになることがあります。
+
+## Copilotに改修を頼むとき
+
+フォルダ監視は、「止め方」と「コピー完了待ち」を明記しないと省略されやすい題材です。頼むときは次を明記してください。
+
+```text
+Windows PowerShell 5.1で、プロジェクトフォルダ内のinputフォルダを
+10秒ごとにチェックし、新しく増えたCSVファイルだけを処理する
+スクリプトを改修してください。
+起動時点に既にあるファイルは処理しないでください。
+コピー途中のファイルは、開けるようになるまで最大60秒待ってください。
+止め方はCtrl+Cで、常駐サービス化は不要です。管理者権限は不要です。
+
+（いまのコード）
+
+やりたい改修:
+- 処理が終わったファイルをdoneフォルダへ移動する
+- 同じ名前のファイルが上書きされたら、もう一度処理する
+```
+
+特に「既にある分は処理しない」「コピー完了を待つ」を言わないと、起動のたびに全件処理したり、途中で切れたファイルを読んだりする形で返ってきます。

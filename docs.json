@@ -51,7 +51,8 @@
                   "examples/outlook-selected-mail",
                   "examples/csv-filter",
                   "examples/file-organize",
-                  "examples/excel-sheet"
+                  "examples/excel-sheet",
+                  "examples/folder-watch"
                 ]
               },
               {
