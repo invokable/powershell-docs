@@ -117,6 +117,36 @@ if ($inspector) {
 }
 ```
 
+## 後片付け（ReleaseComObject）
+
+COMで取得したオブジェクトは、使い終わったら解放するのが原則です。Copilotの生成コードはここを省略しがちなので、確認ポイントに入れてください。
+
+```powershell
+$outlook = $null
+$explorer = $null
+$selection = $null
+try {
+    $outlook = New-Object -ComObject Outlook.Application
+    $explorer = $outlook.ActiveExplorer()
+    $selection = $explorer.Selection
+    # メールを読む処理
+}
+finally {
+    foreach ($obj in @($selection, $explorer, $outlook)) {
+        if ($obj) {
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($obj)
+        }
+    }
+}
+```
+
+ポイントは2つです。
+
+- 解放は取得と逆の順（内側のオブジェクトから）に行い、エラーで止まっても通る `finally` に書きます
+- Excelと違い、`$outlook.Quit()` は呼ばないでください。普段使いのOutlookをスクリプトが閉じてしまいます。参照を解放するだけで十分で、Outlookが起動していなかった場合は解放後に自動で終了します
+
+解放を省略してもすぐには困らないことが多いですが、スクリプトを何度も実行するとOutlookのプロセスが残ったり、次回の実行で古い状態を掴んだりします。手元のスクリプトで `New-Object -ComObject` を使っている箇所には、対になる解放があるか一度確認してみてください。
+
 ## Copilotに改修を頼むとき
 
 この題材は、Copilotが前提を取り違えやすいところがあります。頼むときは次を明記してください。
@@ -125,6 +155,8 @@ if ($inspector) {
 Windows PowerShell 5.1で、従来のOutlook（クラシックOutlook）で選択中の
 メールをCOM経由で読むスクリプトを改修してください。
 新しいOutlookは対象外です。管理者権限は不要です。
+COMオブジェクトはfinallyでReleaseComObjectまで行ってください。
+ただしOutlook自体はQuitしないでください。
 
 （いまのコード）
 
