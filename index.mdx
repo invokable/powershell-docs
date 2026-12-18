@@ -21,6 +21,31 @@ Copilotに作らせること自体は、もう当たり前になりました。�
   </Card>
 </Columns>
 
+## 実例から読む
+
+よくある業務の題材で、動くスクリプトと「Copilotが書きがちな形への注意」をセットにしたページです。自分の題材に近いものから読んでください。
+
+<Columns cols={2}>
+  <Card title="Outlookで選択中のメールを読む" icon="envelope" href="/examples/outlook-selected-mail">
+    選択中のメールの件名・差出人・本文・添付ファイルを取り出します。COMの後片付け（ReleaseComObject）も。
+  </Card>
+  <Card title="CSVを読み込んで絞り込み、書き出す" icon="file-csv" href="/examples/csv-filter">
+    条件で絞って列を選び、Excelで文字化けしない形で書き出します。5.1と7の文字コードの違いも。
+  </Card>
+  <Card title="ファイルをフォルダ分けする" icon="folder-tree" href="/examples/file-organize">
+    拡張子や更新日で整理します。-WhatIfでの事前確認と、同名ファイルの衝突回避も。
+  </Card>
+  <Card title="Excelファイルのシートを読み書きする" icon="file-excel" href="/examples/excel-sheet">
+    COMでシートの値をまとめて読んで別ファイルへ。終了処理と日付のシリアル値も。
+  </Card>
+  <Card title="フォルダに新しいファイルが来たら処理する" icon="eye" href="/examples/folder-watch">
+    inputフォルダを見張って、新しく置かれたファイルだけを処理します。コピー途中のファイルを掴まない工夫も。
+  </Card>
+  <Card title="タスクスケジューラで毎朝自動実行する" icon="clock" href="/examples/task-scheduler">
+    管理者権限なしで自分のユーザー用タスクを登録します。作業フォルダ、ログ、動かないときの確認手順も。
+  </Card>
+</Columns>
+
 ## 5.1と7、どちらを前提にするか
 
 会社のPCでは、いまもWindows PowerShell 5.1が標準です。一方で5.1は開発が止まっており、PowerShell 7への移行が少しずつ進んでいます。Copilotは放っておくと7の新しい構文で書いてきて、5.1で構文エラーになることがよくあります。
