@@ -19,6 +19,7 @@ Copilotが作ったスクリプトは、実行する前に一度読んでくだ�
 | `Set-ExecutionPolicy` | 実行ポリシーの変更 | 恒久的な緩和になっていないか |
 | `Stop-Process` / `Stop-Service` | プロセス・サービスの停止 | 止める対象は正しいか |
 | `reg add` / `Set-ItemProperty`（レジストリ） | レジストリの変更 | 変更内容を説明できるか |
+| `New-Object -ComObject` | Excel・OutlookなどのCOM操作 | 対になる `ReleaseComObject` が `finally` にあるか。Excelは `Quit()` まで、普段使いのOutlookは `Quit()` しない |
 
 ## パスの組み立て方を見る
 
