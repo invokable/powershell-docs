@@ -20,6 +20,7 @@ Copilotが作ったスクリプトは、実行する前に一度読んでくだ�
 | `Stop-Process` / `Stop-Service` | プロセス・サービスの停止 | 止める対象は正しいか |
 | `reg add` / `Set-ItemProperty`（レジストリ） | レジストリの変更 | 変更内容を説明できるか |
 | `New-Object -ComObject` | Excel・OutlookなどのCOM操作 | 対になる `ReleaseComObject` が `finally` にあるか。Excelは `Quit()` まで、普段使いのOutlookは `Quit()` しない |
+| `.Count` / `[0]` | 件数・先頭要素の参照 | 結果が1件だけだと配列にならず単一のオブジェクトになるため、1件のときだけ壊れることがある。受け取る側が `@(...)` で包んで常に配列にしているか |
 
 ## パスの組み立て方を見る
 
