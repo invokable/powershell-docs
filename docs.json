@@ -52,7 +52,8 @@
                   "examples/csv-filter",
                   "examples/file-organize",
                   "examples/excel-sheet",
-                  "examples/folder-watch"
+                  "examples/folder-watch",
+                  "examples/task-scheduler"
                 ]
               },
               {

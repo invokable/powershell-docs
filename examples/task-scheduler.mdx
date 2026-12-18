@@ -1,0 +1,142 @@
+---
+title: "タスクスケジューラで毎朝スクリプトを自動実行する"
+description: "Register-ScheduledTaskで自分のユーザー用タスクを登録する方法。管理者権限なし、作業フォルダとログ、実行ポリシー、動かないときの確認手順も。"
+---
+
+「毎朝9時にこのスクリプトを自動で動かしたい」という要望は、Windows標準の**タスクスケジューラ**で実現できます。Copilotに頼むと登録コマンドが返ってきますが、管理者権限前提だったり、失敗しても何も残らない形だったりしがちです。
+
+ここでは、**自分のユーザー用タスクとして、管理者権限なしで登録する**形を示します。登録するコマンドは5.1でも7でも同じです。実行されるスクリプト側も、5.1で動く書き方にしておくのが無難です。
+
+## まず手で実行してから登録する
+
+自動実行の前に、スクリプト単体が手で実行して最後まで通ることを確認してください。タスクスケジューラ経由だと、画面に何も出ないまま失敗することがあり、原因の切り分けが難しくなります。
+
+あわせて、スクリプトの冒頭で**ログを残す**形にしておくと、自動実行後の確認ができます。
+
+```powershell
+$logDir = Join-Path $PSScriptRoot "logs"
+New-Item -ItemType Directory -Force $logDir | Out-Null
+$logFile = Join-Path $logDir ("run-" + (Get-Date -Format "yyyyMMdd") + ".log")
+
+"開始: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" |
+    Out-File $logFile -Append -Encoding UTF8
+
+try {
+    # ここに実際の処理を書く
+    "正常終了" | Out-File $logFile -Append -Encoding UTF8
+} catch {
+    "エラー: $($_.Exception.Message)" |
+        Out-File $logFile -Append -Encoding UTF8
+    throw
+}
+```
+
+- ログの置き場所は `$PSScriptRoot`（スクリプト自身のあるフォルダ）から組み立てます。タスクスケジューラから起動すると、作業フォルダはスクリプトの場所とは限らないため、`.\logs` のような相対パスは思わぬ場所を指します
+- `catch` でエラーをログに残してから `throw` し直すことで、タスクの実行結果としても失敗が分かる形になります
+- 日本語を含むログは `-Encoding UTF8` を明記します。5.1と7で既定の文字コードが違うためです
+
+## タスクを登録する
+
+プロジェクトフォルダに `daily.ps1` がある前提で、毎朝9時に実行するタスクを登録します。登録は一度だけ行えばよく、スクリプト本体とは別のファイル（例: `register-task.ps1`）に分けておくと分かりやすいです。
+
+```powershell
+$scriptPath = Join-Path $PSScriptRoot "daily.ps1"
+
+$action = New-ScheduledTaskAction `
+    -Execute "powershell.exe" `
+    -Argument "-NoProfile -File `"$scriptPath`"" `
+    -WorkingDirectory $PSScriptRoot
+
+$trigger = New-ScheduledTaskTrigger -Daily -At "9:00"
+
+$settings = New-ScheduledTaskSettingsSet `
+    -StartWhenAvailable `
+    -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+
+Register-ScheduledTask `
+    -TaskName "DailyReport" `
+    -Action $action `
+    -Trigger $trigger `
+    -Settings $settings `
+    -Description "毎朝の集計スクリプト"
+```
+
+ポイントは次のとおりです。
+
+- `-Execute "powershell.exe"` は Windows PowerShell 5.1 です。会社PCではこちらが確実に入っています。7で実行したい場合は `pwsh.exe` に変えますが、そのPCに7が入っていることが前提になります
+- `-Argument` のスクリプトパスは、空白を含むパスでも壊れないよう引用符で囲みます。PowerShellの文字列の中で引用符を書くため `` `" `` とエスケープしています
+- `-WorkingDirectory $PSScriptRoot` で作業フォルダをプロジェクトフォルダに固定します。これがないと作業フォルダは `C:\Windows\System32` などになり、相対パスがずれます
+- `-StartWhenAvailable` は、9時にPCがスリープしていたり電源が切れていたりした場合に、次に使えるようになった時点で実行する指定です。これがないと、その日の分は単に飛ばされます
+- `-MultipleInstances IgnoreNew` は、前回の実行が長引いているときに二重に起動しない指定です
+- `-ExecutionTimeLimit` で、止まらなくなった場合の上限（ここでは1時間）を付けます
+
+この形では、タスクは**自分がログオンしているときだけ**実行されます。パスワードの保存も管理者権限も不要です。逆に、ログオフ中や電源OFFの間は動きません。「夜中に無人で動かす」必要がある場合は、社内のルールと相談のうえで別の形を検討してください。
+
+<Warning>
+  Copilotの生成コードには `-RunLevel Highest`（管理者として実行）や `-User "SYSTEM"` が入っていることがあります。自分の業務スクリプトにそこまでの権限はたいてい不要で、会社PCでは登録自体ができないこともあります。生成コードにこれらが入っていたら、まず外して動くか確認してください。
+</Warning>
+
+## 実行ポリシーで止まるとき
+
+会社PCでは、スクリプトの実行可否を決める**実行ポリシー**がグループポリシーで固定されていることがあります。その場合、手で実行できてもタスク経由では止まる、あるいはその逆、といったことが起きます。
+
+- まず手で `powershell.exe -NoProfile -File .\daily.ps1` と、タスクと同じ形で実行できるか確認してください
+- 実行ポリシーで止まる場合、ポリシーを緩めるコマンドをCopilotが提案してくることがあります。社内ルールで禁止されている設定変更は行わないでください。実行が許可されている範囲（署名済みスクリプトのみ、特定フォルダのみ等）は、情報システム部門の案内を確認するのが確実です
+
+## 登録したタスクを確認・止める
+
+登録後は、タスクスケジューラの画面でも、コマンドでも確認できます。
+
+```powershell
+# 状態と前回の実行結果を見る（LastTaskResult が 0 なら正常終了）
+Get-ScheduledTask -TaskName "DailyReport"
+Get-ScheduledTaskInfo -TaskName "DailyReport"
+
+# 時刻を待たずに今すぐ試す
+Start-ScheduledTask -TaskName "DailyReport"
+
+# 一時的に止める / 再開する
+Disable-ScheduledTask -TaskName "DailyReport"
+Enable-ScheduledTask -TaskName "DailyReport"
+
+# 登録を削除する
+Unregister-ScheduledTask -TaskName "DailyReport" -Confirm:$false
+```
+
+登録直後に `Start-ScheduledTask` で一度動かし、ログファイルができていることと `LastTaskResult` が `0` であることを確認しておくと安心です。
+
+同じ名前のタスクが既にあると、`Register-ScheduledTask` はエラーになります。設定を変えて登録し直すときは、先に `Unregister-ScheduledTask` で消すか、`-Force` を付けて上書きしてください。ただし `-Force` は既存タスクを黙って置き換えるため、他人のタスクや既存の業務タスクと名前がぶつかっていないか、先に確認してください。
+
+## 動かないときの確認順
+
+1. ログファイルができているか。できていればスクリプトは起動していて、問題は中身です。できていなければ、タスク自体が起動していないか、起動直後に落ちています
+2. `Get-ScheduledTaskInfo` の `LastTaskResult` と `LastRunTime`。実行された時刻と結果コードが分かります
+3. パスが絶対パスになっているか。スクリプト内の相対パスは、`-WorkingDirectory` を指定していないとずれます。対象ファイルは `$PSScriptRoot` から組み立てるのが確実です
+4. ネットワークドライブの文字（`Z:` など）を使っていないか。割り当てはログオン中の自分のセッションに紐づくため、タスク経由では見えないことがあります。共有フォルダは `\\サーバー名\共有名\...` の形で書くほうが安定します
+5. その時刻にPCが起きていて、ログオンしていたか。スリープやログオフ中は実行されません（`-StartWhenAvailable` があれば、復帰後に実行されます）
+
+## Copilotに改修を頼むとき
+
+タスクスケジューラは、「権限」と「失敗時の痕跡」を明記しないと省略されやすい題材です。頼むときは次を明記してください。
+
+```text
+Windows PowerShell 5.1のスクリプト daily.ps1 を、タスクスケジューラで
+毎朝9時に実行する登録コマンドを改修してください。
+自分のユーザー用タスクとして登録し、管理者権限は不要です。
+SYSTEMユーザーやRunLevel Highestは使わないでください。
+スクリプトと対象ファイルは同じプロジェクトフォルダにあり、
+パスは $PSScriptRoot から組み立ててください。
+作業フォルダはプロジェクトフォルダに固定してください。
+9時に実行できなかった場合は、次にPCが使えるようになった時点で
+実行してください。前回が実行中なら二重起動しないでください。
+スクリプト側には日付ごとのログファイルを残してください。
+
+（いまのコード）
+
+やりたい改修:
+- 平日だけ実行する
+- 実行時刻を8:30に変える
+```
+
+特に「管理者権限は不要」「ログを残す」を言わないと、権限の強い形で返ってきたり、失敗しても何も分からない形になったりします。
