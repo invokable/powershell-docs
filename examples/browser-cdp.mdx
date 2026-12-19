@@ -1,0 +1,134 @@
+---
+title: "ブラウザをPowerShellから自動操作する（CDP）"
+description: "ChromeやEdgeを一時プロファイルで起動し、CDP（Chrome DevTools Protocol）経由でPowerShellから操作する方法。追加モジュールなし、Power Automateの拡張方式との違いも。"
+---
+
+ブラウザの定型操作はPower Automateでもできますが、PowerShellからも直接操作できます。使うのはCDP（Chrome DevTools Protocol）で、ChromeやEdgeが持っている開発者ツール用の通信仕様です。追加モジュールは不要で、管理者権限も要りません。
+
+## 方式の違いを先に押さえる
+
+| 方式 | 操作対象 | 前提 |
+| --- | --- | --- |
+| Power Automate（拡張機能） | 起動中の普段使いブラウザ | 拡張機能のインストール許可 |
+| PowerShell + CDP | スクリプトが起動した一時プロファイルのブラウザ | なし |
+
+拡張機能方式は、ブラウザの中に常駐する拡張が外のアプリと橋渡しをするため、ログイン済みのタブをそのまま操作できます。一方CDPの `--remote-debugging-port` は、ポートに接続できたローカルの誰でもブラウザを完全操作できてしまう（認証がない）ため、最近のChromeでは普段使いのプロファイル（既定のuser-data-dir）では無効化され、一時プロファイルで起動した場合だけ有効になります。ログイン状態を引き継げないのがCDP方式の制約です。
+
+## 最小のコード
+
+ブラウザをデバッグポート付きで起動し、タブ一覧を取得して、ページ内でJavaScriptを実行するところまでです。
+
+```powershell
+$port = 9222
+$profile = Join-Path $PSScriptRoot "browser-profile"
+
+# 一時プロファイルでEdgeを起動する（Chromeでも同じ）
+Start-Process msedge -ArgumentList @(
+    "--remote-debugging-port=$port"
+    "--user-data-dir=$profile"
+    "about:blank"
+)
+
+# 起動を待ってタブ一覧を取得する
+$tabs = $null
+foreach ($i in 1..20) {
+    try {
+        $tabs = Invoke-RestMethod "http://localhost:$port/json/list"
+        break
+    } catch { Start-Sleep -Milliseconds 500 }
+}
+$tab = @($tabs | Where-Object { $_.type -eq "page" })[0]
+
+# WebSocketでCDPに接続する
+$ws = [System.Net.WebSockets.ClientWebSocket]::new()
+$ws.ConnectAsync($tab.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+
+function Send-Cdp($method, $params) {
+    $script:cdpId++
+    $msg = @{ id = $script:cdpId; method = $method; params = $params } | ConvertTo-Json -Depth 10 -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($msg)
+    $ws.SendAsync([ArraySegment[byte]]::new($bytes), "Text", $true, [Threading.CancellationToken]::None).Wait()
+    # 応答を受け取る（idが一致するまで読み飛ばす）
+    $buffer = [byte[]]::new(65536)
+    while ($true) {
+        $result = $ws.ReceiveAsync([ArraySegment[byte]]::new($buffer), [Threading.CancellationToken]::None).Wait()
+        $json = [Text.Encoding]::UTF8.GetString($buffer, 0, $result.Count) | ConvertFrom-Json
+        if ($json.id -eq $script:cdpId) { return $json }
+    }
+}
+$script:cdpId = 0
+
+Send-Cdp "Page.navigate" @{ url = "https://example.com/" } | Out-Null
+Start-Sleep -Seconds 2
+$title = (Send-Cdp "Runtime.evaluate" @{ expression = "document.title"; returnByValue = $true }).result.result.value
+Write-Host $title
+
+$ws.Dispose()
+```
+
+ポイントは3つです。
+
+- `--user-data-dir` は必須です。これがない（既定プロファイルの）場合、デバッグポートは開きません。プロジェクトフォルダ内の固定フォルダを指定しておくと、次回も同じプロファイルを使い回せるので、一度ログインすれば状態が残ります
+- 操作の実体は `Runtime.evaluate` でページ内のJavaScriptを実行することです。クリックも入力も、DOMを触るJavaScriptとして書きます
+- タブ一覧の取得は `@(...)` で包んでいます。タブが1件だけだと配列にならないためです
+
+## よくある操作
+
+ページ内のJavaScriptで書くのが基本形です。
+
+```powershell
+# 入力欄に値を入れてボタンを押す
+$js = @'
+document.querySelector('#keyword').value = '検索語';
+document.querySelector('#search-button').click();
+'@
+Send-Cdp "Runtime.evaluate" @{ expression = $js } | Out-Null
+
+# 表示テキストを取り出す
+$text = (Send-Cdp "Runtime.evaluate" @{
+    expression = "document.querySelector('.result').innerText"
+    returnByValue = $true
+}).result.result.value
+```
+
+要素が現れるまで待つときは、固定の `Start-Sleep` ではなく、条件が満たされるまで繰り返し確認してください。読み込みが遅い日だけ失敗するスクリプトになります。
+
+```powershell
+foreach ($i in 1..30) {
+    $found = (Send-Cdp "Runtime.evaluate" @{
+        expression = "!!document.querySelector('.result')"
+        returnByValue = $true
+    }).result.result.value
+    if ($found) { break }
+    Start-Sleep -Milliseconds 500
+}
+```
+
+スクリーンショットも撮れます。`Page.captureScreenshot` の応答はBase64文字列なので、デコードして保存します。
+
+## 注意点
+
+- **ポートは認証なし**：スクリプト実行中は、同じPCの他のプログラムからもブラウザを操作できます。終わったらブラウザを閉じるか、少なくとも長時間開けっ放しにしないでください
+- **ログインが必要なサイト**：一時プロファイルなので初回はログインが必要です。プロファイルフォルダを固定して使い回せば2回目以降は残りますが、そのフォルダにはログイン情報が入るため、共有フォルダには置かないでください
+- **サイト側の規約**：自動操作を禁止しているサイトもあります。社内システムなど、許可された範囲で使ってください
+- **日本語を含むスクリプトの保存形式**：検索語などに日本語を使う場合、`.ps1` はUTF-8（BOM付き）で保存してください。5.1で文字化けします
+
+## Copilotに改修を頼むとき
+
+この題材は、CopilotがSeleniumやPlaywrightの導入を提案しがちです。頼むときは次を明記してください。
+
+```text
+Windows PowerShell 5.1で、EdgeをCDP（--remote-debugging-portと
+--user-data-dirの一時プロファイル）で起動して操作するスクリプトを
+改修してください。SeleniumやPlaywright、追加モジュールの
+インストールはできません。.NETのClientWebSocketでCDPに接続し、
+操作はRuntime.evaluateのJavaScriptで行ってください。
+要素待ちは固定のSleepではなく条件確認の繰り返しにしてください。
+管理者権限は不要です。
+
+（いまのコード）
+
+やりたい改修:
+- 検索結果の一覧をCSVに保存する
+- 日本語が文字化けしないこと
+```

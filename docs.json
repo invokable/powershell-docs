@@ -53,7 +53,8 @@
                   "examples/file-organize",
                   "examples/excel-sheet",
                   "examples/folder-watch",
-                  "examples/task-scheduler"
+                  "examples/task-scheduler",
+                  "examples/browser-cdp"
                 ]
               },
               {
